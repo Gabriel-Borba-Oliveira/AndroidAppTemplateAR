@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -35,6 +34,7 @@ import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
 import com.google.ar.core.HitResult
 import com.google.ar.core.Plane
+import com.google.ar.core.Pose
 import com.google.ar.core.TrackingState
 import com.ifpr.androidapptemplatear.R
 import io.github.sceneview.SceneView
@@ -69,6 +69,14 @@ class CameraFragment : Fragment() {
         private const val SPAWN_MAX_MS = 2200L
         private const val TEMPO_ALVO_MS = 2500L
         private const val CHANCE_OBSTACULO = 35 // em %
+
+        // Modelos 3D (.glb da pasta assets) usados como alvos
+        private const val ARQUIVO_ITEM = "coin.glb"
+        private const val ARQUIVO_OBSTACULO = "crystal.glb"
+
+        // Nomes mostrados na tela de regras (troque junto com os arquivos)
+        private const val NOME_ITEM = "moedas"
+        private const val NOME_OBSTACULO = "cristais"
     }
 
     private var mode = Mode.CHECKING
@@ -106,10 +114,10 @@ class CameraFragment : Fragment() {
 
     // ---- Estado e interface do jogo (vidas, pontos e condição de derrota)
     private lateinit var gameViewModel: GameViewModel
-    private var gameLayer: FrameLayout? = null
     private var scoreText: TextView? = null
     private var livesText: TextView? = null
-    private val alvos = mutableListOf<View>()
+    private val alvos = mutableListOf<ModelNode>()
+    private var ultimaPoseCamera: Pose? = null
     private var spawnJob: Job? = null
     private var rulesDialog: AlertDialog? = null
     private var ambientPlayer: MediaPlayer? = null
@@ -147,7 +155,6 @@ class CameraFragment : Fragment() {
 
         container = view.findViewById(R.id.sceneContainer)
         placeButton = view.findViewById(R.id.place)
-        gameLayer = view.findViewById(R.id.gameLayer)
         scoreText = view.findViewById(R.id.score)
         livesText = view.findViewById(R.id.lives)
 
@@ -246,7 +253,6 @@ class CameraFragment : Fragment() {
         overlay = layer
 
         parent.findViewById<View>(R.id.titleImage)?.bringToFront()
-        gameLayer?.bringToFront()
         scoreText?.bringToFront()
         livesText?.bringToFront()
         placeButton?.bringToFront()
@@ -273,8 +279,9 @@ class CameraFragment : Fragment() {
             .setTitle("Como jogar")
             .setMessage(
                 "• Você começa com ${GameViewModel.VIDAS_INICIAIS} vidas.\n" +
-                        "• Toque nos 💎 para ganhar pontos.\n" +
-                        "• Não toque nos 💣: cada obstáculo tocado tira 1 vida " +
+                        "• Toque nos $NOME_ITEM 3D para ganhar pontos.\n" +
+                        "• Não toque nos $NOME_OBSTACULO 3D: " +
+                        "cada obstáculo tocado tira 1 vida " +
                         "(há 1 segundo de proteção entre danos).\n" +
                         "• Quando as vidas chegarem a zero, é Game Over."
             )
@@ -312,70 +319,105 @@ class CameraFragment : Fragment() {
         }
     }
 
+    /**
+     * Cria um alvo 3D (.glb) na cena.
+     * No modo AR, aparece no ambiente, na frente da câmera.
+     * Nos outros modos, aparece na frente da câmera virtual.
+     */
     private fun spawnAlvo() {
-        val layer = gameLayer ?: return
+        val scene = sceneView ?: return
 
-        if (gameViewModel.jogoEncerrado || layer.width <= 0 || layer.height <= 0) {
-            return
-        }
-
-        val tamanho = dp(72)
-        val topoMinimo = dp(64)
-        val reservaBaixo = dp(84)
-
-        val maxEsquerda = layer.width - tamanho
-        val maxTopo = layer.height - reservaBaixo - tamanho - topoMinimo
-
-        if (maxEsquerda <= 0 || maxTopo <= 0) return
+        if (gameViewModel.jogoEncerrado) return
 
         val obstaculo = Random.nextInt(100) < CHANCE_OBSTACULO
+        val arquivo = if (obstaculo) ARQUIVO_OBSTACULO else ARQUIVO_ITEM
 
-        val alvo = TextView(requireContext()).apply {
-            text = if (obstaculo) "💣" else "💎"
-            textSize = 32f
-            gravity = Gravity.CENTER
-            contentDescription = if (obstaculo) "Obstáculo" else "Item"
+        val location = modelLocation(arquivo) ?: return
+        val posicao = posicaoDoAlvo() ?: return
 
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(
-                    if (obstaculo) Color.argb(210, 198, 40, 40)
-                    else Color.argb(210, 21, 101, 192)
-                )
-                setStroke(dp(3), Color.WHITE)
-            }
+        val expected = generation
+        val isAr = mode == Mode.AR
 
-            setOnClickListener { alvoTocado ->
-                removerAlvo(alvoTocado)
-
-                if (obstaculo) {
-                    perderVida()
-                } else {
-                    coletarItem()
-                }
-            }
-        }
-
-        layer.addView(
-            alvo,
-            FrameLayout.LayoutParams(tamanho, tamanho).apply {
-                leftMargin = Random.nextInt(maxEsquerda)
-                topMargin = topoMinimo + Random.nextInt(maxTopo)
-            }
-        )
-
-        alvos.add(alvo)
-
-        // O alvo some sozinho se o jogador não tocar nele.
         viewLifecycleOwner.lifecycleScope.launch {
-            delay(TEMPO_ALVO_MS)
-            removerAlvo(alvo)
+            try {
+                val instance =
+                    scene.modelLoader.loadModelInstance(location)
+                        ?: return@launch
+
+                if (
+                    expected != generation ||
+                    sceneView !== scene ||
+                    gameViewModel.jogoEncerrado
+                ) {
+                    return@launch
+                }
+
+                val node = ModelNode(
+                    modelInstance = instance,
+                    scaleToUnits = if (isAr) 0.25f else 0.5f,
+                    centerOrigin = Position(0f, 0f, 0f)
+                )
+
+                node.position = posicao
+
+                // Toque no objeto 3D.
+                node.onSingleTapConfirmed = {
+                    // Remove depois do evento de toque terminar.
+                    container?.post { removerAlvo(node) }
+
+                    if (obstaculo) {
+                        perderVida()
+                    } else {
+                        coletarItem()
+                    }
+
+                    true
+                }
+
+                scene.addChildNode(node)
+                alvos.add(node)
+
+                // O alvo some sozinho se o jogador não tocar nele.
+                delay(TEMPO_ALVO_MS)
+                removerAlvo(node)
+
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Se um alvo falhar, o jogo continua com os próximos.
+            }
         }
     }
 
-    private fun removerAlvo(alvo: View) {
-        alvos.remove(alvo)
-        (alvo.parent as? ViewGroup)?.removeView(alvo)
+    /** Sorteia onde o alvo aparece (null se ainda não dá para posicionar). */
+    private fun posicaoDoAlvo(): Position? {
+        val x = Random.nextFloat() * 2f - 1f // de -1 a 1
+        val y = Random.nextFloat()           // de 0 a 1
+
+        if (mode == Mode.AR) {
+            val pose = ultimaPoseCamera ?: return null
+            if (!arTracking) return null
+
+            // Coordenadas da câmera: x = direita, y = cima, -z = à frente.
+            val p = pose.transformPoint(
+                floatArrayOf(x * 0.3f, y * 0.7f - 0.3f, -1.2f)
+            )
+
+            return Position(p[0], p[1], p[2])
+        }
+
+        // Câmera virtual em (0, 0, 3) olhando para a origem.
+        return Position(x * 0.45f, y * 1.1f - 0.3f, 0.5f)
+    }
+
+    private fun removerAlvo(alvo: ModelNode) {
+        // Só remove uma vez, mesmo se for chamado duas vezes.
+        if (!alvos.remove(alvo)) return
+
+        runCatching {
+            sceneView?.removeChildNode(alvo)
+            alvo.destroy()
+        }
     }
 
     private fun limparAlvos() {
@@ -663,6 +705,8 @@ class CameraFragment : Fragment() {
                     arTracking =
                         frame.camera.trackingState ==
                                 TrackingState.TRACKING
+
+                    ultimaPoseCamera = frame.camera.displayOrientedPose
 
                     if (anchorNode == null) {
                         placementHit =
@@ -1095,6 +1139,9 @@ class CameraFragment : Fragment() {
     }
 
     private fun clearScene() {
+        limparAlvos()
+        ultimaPoseCamera = null
+
         generation++
         modelGeneration++
 
@@ -1153,7 +1200,6 @@ class CameraFragment : Fragment() {
         limparAlvos()
         stopAmbientSound()
 
-        gameLayer = null
         scoreText = null
         livesText = null
 
