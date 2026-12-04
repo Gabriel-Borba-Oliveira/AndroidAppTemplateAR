@@ -1,8 +1,11 @@
 package com.ifpr.androidapptemplatear.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +17,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -24,6 +29,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
@@ -42,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.random.Random
 
 class CameraFragment : Fragment() {
 
@@ -56,6 +63,12 @@ class CameraFragment : Fragment() {
         private const val AVAILABILITY_TIMEOUT_MS = 4000L
         private const val AR_TIMEOUT_MS = 15000L
         private const val CAMERA_TIMEOUT_MS = 8000L
+
+        // Regras do jogo
+        private const val SPAWN_MIN_MS = 1200L
+        private const val SPAWN_MAX_MS = 2200L
+        private const val TEMPO_ALVO_MS = 2500L
+        private const val CHANCE_OBSTACULO = 35 // em %
     }
 
     private var mode = Mode.CHECKING
@@ -91,6 +104,16 @@ class CameraFragment : Fragment() {
 
     private lateinit var sharedViewModel: SharedModelViewModel
 
+    // ---- Estado e interface do jogo (vidas, pontos e condição de derrota)
+    private lateinit var gameViewModel: GameViewModel
+    private var gameLayer: FrameLayout? = null
+    private var scoreText: TextView? = null
+    private var livesText: TextView? = null
+    private val alvos = mutableListOf<View>()
+    private var spawnJob: Job? = null
+    private var rulesDialog: AlertDialog? = null
+    private var ambientPlayer: MediaPlayer? = null
+
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestPermission()
@@ -124,8 +147,22 @@ class CameraFragment : Fragment() {
 
         container = view.findViewById(R.id.sceneContainer)
         placeButton = view.findViewById(R.id.place)
+        gameLayer = view.findViewById(R.id.gameLayer)
+        scoreText = view.findViewById(R.id.score)
+        livesText = view.findViewById(R.id.lives)
 
         createControls()
+
+        gameViewModel =
+            ViewModelProvider(requireActivity())[GameViewModel::class.java]
+
+        gameViewModel.pontos.observe(viewLifecycleOwner) { pontos ->
+            scoreText?.text = "Pontos: $pontos"
+        }
+
+        gameViewModel.vidas.observe(viewLifecycleOwner) { vidas ->
+            atualizarVidas(vidas)
+        }
 
         sharedViewModel =
             ViewModelProvider(requireActivity())[
@@ -148,6 +185,8 @@ class CameraFragment : Fragment() {
         }
 
         placeButton?.setOnClickListener {
+            if (gameViewModel.jogoEncerrado) return@setOnClickListener
+
             when (mode) {
                 Mode.AR -> placeModel()
 
@@ -161,6 +200,7 @@ class CameraFragment : Fragment() {
         }
 
         checkAvailability()
+        prepararPartida()
     }
 
     private fun createControls() {
@@ -206,7 +246,274 @@ class CameraFragment : Fragment() {
         overlay = layer
 
         parent.findViewById<View>(R.id.titleImage)?.bringToFront()
+        gameLayer?.bringToFront()
+        scoreText?.bringToFront()
+        livesText?.bringToFront()
         placeButton?.bringToFront()
+    }
+
+    // =====================================================================
+    //  JOGO: vidas, obstáculos, condição de derrota e Game Over
+    // =====================================================================
+
+    /**
+     * Explica a regra ao jogador antes da partida e só então começa.
+     * Se a partida já começou (ex.: o celular foi girado), retoma direto.
+     */
+    private fun prepararPartida() {
+        if (gameViewModel.jogoEncerrado) return
+
+        if (gameViewModel.jogoIniciado) {
+            iniciarPartida()
+            return
+        }
+
+        rulesDialog?.dismiss()
+        rulesDialog = AlertDialog.Builder(requireContext())
+            .setTitle("Como jogar")
+            .setMessage(
+                "• Você começa com ${GameViewModel.VIDAS_INICIAIS} vidas.\n" +
+                        "• Toque nos 💎 para ganhar pontos.\n" +
+                        "• Não toque nos 💣: cada obstáculo tocado tira 1 vida " +
+                        "(há 1 segundo de proteção entre danos).\n" +
+                        "• Quando as vidas chegarem a zero, é Game Over."
+            )
+            .setCancelable(false)
+            .setPositiveButton("Começar") { _, _ ->
+                gameViewModel.iniciar()
+                iniciarPartida()
+            }
+            .show()
+    }
+
+    private fun iniciarPartida() {
+        if (gameViewModel.jogoEncerrado) return
+        startAmbientSound()
+        startSpawner()
+    }
+
+    /** Cria alvos em posições aleatórias enquanto a tela está visível. */
+    private fun startSpawner() {
+        spawnJob?.cancel()
+
+        val owner = viewLifecycleOwner
+
+        spawnJob = owner.lifecycleScope.launch {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    while (isActive && !gameViewModel.jogoEncerrado) {
+                        delay(Random.nextLong(SPAWN_MIN_MS, SPAWN_MAX_MS))
+                        spawnAlvo()
+                    }
+                } finally {
+                    limparAlvos()
+                }
+            }
+        }
+    }
+
+    private fun spawnAlvo() {
+        val layer = gameLayer ?: return
+
+        if (gameViewModel.jogoEncerrado || layer.width <= 0 || layer.height <= 0) {
+            return
+        }
+
+        val tamanho = dp(72)
+        val topoMinimo = dp(64)
+        val reservaBaixo = dp(84)
+
+        val maxEsquerda = layer.width - tamanho
+        val maxTopo = layer.height - reservaBaixo - tamanho - topoMinimo
+
+        if (maxEsquerda <= 0 || maxTopo <= 0) return
+
+        val obstaculo = Random.nextInt(100) < CHANCE_OBSTACULO
+
+        val alvo = TextView(requireContext()).apply {
+            text = if (obstaculo) "💣" else "💎"
+            textSize = 32f
+            gravity = Gravity.CENTER
+            contentDescription = if (obstaculo) "Obstáculo" else "Item"
+
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(
+                    if (obstaculo) Color.argb(210, 198, 40, 40)
+                    else Color.argb(210, 21, 101, 192)
+                )
+                setStroke(dp(3), Color.WHITE)
+            }
+
+            setOnClickListener { alvoTocado ->
+                removerAlvo(alvoTocado)
+
+                if (obstaculo) {
+                    perderVida()
+                } else {
+                    coletarItem()
+                }
+            }
+        }
+
+        layer.addView(
+            alvo,
+            FrameLayout.LayoutParams(tamanho, tamanho).apply {
+                leftMargin = Random.nextInt(maxEsquerda)
+                topMargin = topoMinimo + Random.nextInt(maxTopo)
+            }
+        )
+
+        alvos.add(alvo)
+
+        // O alvo some sozinho se o jogador não tocar nele.
+        viewLifecycleOwner.lifecycleScope.launch {
+            delay(TEMPO_ALVO_MS)
+            removerAlvo(alvo)
+        }
+    }
+
+    private fun removerAlvo(alvo: View) {
+        alvos.remove(alvo)
+        (alvo.parent as? ViewGroup)?.removeView(alvo)
+    }
+
+    private fun limparAlvos() {
+        alvos.toList().forEach { removerAlvo(it) }
+    }
+
+    /** Ação de coleta: bloqueada depois da derrota. */
+    private fun coletarItem() {
+        if (gameViewModel.jogoEncerrado) return
+
+        gameViewModel.adicionarPonto()
+        playCollectSound()
+    }
+
+    /** Retira uma vida (com intervalo de 1 s entre danos). */
+    private fun perderVida() {
+        if (gameViewModel.jogoEncerrado) return
+
+        val agora = SystemClock.elapsedRealtime()
+
+        // false = ainda dentro do intervalo de proteção: não perde vida.
+        if (!gameViewModel.registrarDano(agora)) return
+
+        Toast.makeText(
+            requireContext(),
+            "Obstáculo! Vidas restantes: ${gameViewModel.vidasRestantes}",
+            Toast.LENGTH_SHORT
+        ).show()
+
+        if (gameViewModel.vidasRestantes == 0) {
+            encerrarJogo("Suas vidas acabaram.")
+        }
+    }
+
+    /** Para tudo e abre a tela de Game Over. */
+    private fun encerrarJogo(motivo: String) {
+        if (gameViewModel.jogoEncerrado) return
+        gameViewModel.encerrar()
+
+        spawnJob?.cancel()
+        spawnJob = null
+        limparAlvos()
+        stopAmbientSound()
+
+        val tela = Intent(requireContext(), GameOverActivity::class.java)
+        tela.putExtra("motivo", motivo)
+        tela.putExtra("pontos", gameViewModel.pontosAtuais)
+        startActivity(tela)
+
+        // Fecha a partida para o botão Voltar não retomá-la.
+        requireActivity().finish()
+    }
+
+    private fun atualizarVidas(vidas: Int) {
+        val perdidas = (GameViewModel.VIDAS_INICIAIS - vidas).coerceAtLeast(0)
+
+        livesText?.text = "♥".repeat(vidas) + "♡".repeat(perdidas)
+        livesText?.contentDescription = "Vidas: $vidas"
+    }
+
+    // ---- Sons ----------------------------------------------------------
+
+    private fun startAmbientSound() {
+        if (
+            ambientPlayer != null ||
+            !::gameViewModel.isInitialized ||
+            !gameViewModel.jogoIniciado ||
+            gameViewModel.jogoEncerrado
+        ) {
+            return
+        }
+
+        val context = context ?: return
+
+        val player = MediaPlayer()
+
+        try {
+            context.assets.openFd("ambient.wav").use { descriptor ->
+                player.setDataSource(
+                    descriptor.fileDescriptor,
+                    descriptor.startOffset,
+                    descriptor.length
+                )
+            }
+
+            player.isLooping = true
+            player.setVolume(0.18f, 0.18f)
+            player.prepare()
+            player.start()
+
+            ambientPlayer = player
+        } catch (_: Exception) {
+            // O jogo continua mesmo sem o som ambiente.
+            player.release()
+        }
+    }
+
+    private fun stopAmbientSound() {
+        ambientPlayer?.let { player ->
+            runCatching {
+                player.stop()
+                player.release()
+            }
+        }
+
+        ambientPlayer = null
+    }
+
+    private fun playCollectSound() {
+        val context = context ?: return
+
+        try {
+            context.assets.openFd("collect.wav").use { descriptor ->
+                val player = MediaPlayer()
+
+                player.setDataSource(
+                    descriptor.fileDescriptor,
+                    descriptor.startOffset,
+                    descriptor.length
+                )
+                player.setVolume(0.65f, 0.65f)
+                player.setOnCompletionListener { it.release() }
+                player.prepare()
+                player.start()
+            }
+        } catch (_: Exception) {
+            // O jogo continua mesmo sem o efeito sonoro.
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startAmbientSound()
+    }
+
+    override fun onPause() {
+        stopAmbientSound()
+        super.onPause()
     }
 
     /**
@@ -632,6 +939,8 @@ class CameraFragment : Fragment() {
     }
 
     private fun loadModel() {
+        if (gameViewModel.jogoEncerrado) return
+
         val scene = sceneView ?: return
         val location = modelLocation(currentModelFile)
 
@@ -700,6 +1009,8 @@ class CameraFragment : Fragment() {
     }
 
     private fun placeModel() {
+        if (gameViewModel.jogoEncerrado) return
+
         val ar = arView ?: return
 
         if (anchorNode != null) {
@@ -833,6 +1144,19 @@ class CameraFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        spawnJob?.cancel()
+        spawnJob = null
+
+        rulesDialog?.dismiss()
+        rulesDialog = null
+
+        limparAlvos()
+        stopAmbientSound()
+
+        gameLayer = null
+        scoreText = null
+        livesText = null
+
         availabilityJob?.cancel()
         availabilityJob = null
 
