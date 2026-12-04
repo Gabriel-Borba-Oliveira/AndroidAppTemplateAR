@@ -80,6 +80,7 @@ class CameraFragment : Fragment() {
 
         // Onde os alvos podem aparecer (modo câmera/sem AR): metade da
         // largura e faixa de altura. Diminua se ainda saírem da tela.
+        private const val SOM_AMBIENTE_ATIVO = false
         private const val ALCANCE_X_TELA = 0.22f
         private const val ALTURA_MIN_TELA = -0.05f
         private const val ALTURA_MAX_TELA = 0.55f
@@ -496,6 +497,7 @@ class CameraFragment : Fragment() {
 
     private fun startAmbientSound() {
         if (
+            !SOM_AMBIENTE_ATIVO ||
             ambientPlayer != null ||
             !::gameViewModel.isInitialized ||
             !gameViewModel.jogoIniciado ||
