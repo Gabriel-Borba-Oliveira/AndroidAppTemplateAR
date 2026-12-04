@@ -74,6 +74,16 @@ class CameraFragment : Fragment() {
         private const val ARQUIVO_ITEM = "coin.glb"
         private const val ARQUIVO_OBSTACULO = "crystal.glb"
 
+        // Tamanho dos alvos (em metros / unidades da cena)
+        private const val ESCALA_ALVO_TELA = 0.22f // modo câmera/sem AR
+        private const val ESCALA_ALVO_AR = 0.10f   // modo AR
+
+        // Onde os alvos podem aparecer (modo câmera/sem AR): metade da
+        // largura e faixa de altura. Diminua se ainda saírem da tela.
+        private const val ALCANCE_X_TELA = 0.22f
+        private const val ALTURA_MIN_TELA = -0.05f
+        private const val ALTURA_MAX_TELA = 0.55f
+
         // Nomes mostrados na tela de regras (troque junto com os arquivos)
         private const val NOME_ITEM = "moedas"
         private const val NOME_OBSTACULO = "cristais"
@@ -354,7 +364,7 @@ class CameraFragment : Fragment() {
 
                 val node = ModelNode(
                     modelInstance = instance,
-                    scaleToUnits = if (isAr) 0.25f else 0.5f,
+                    scaleToUnits = if (isAr) ESCALA_ALVO_AR else ESCALA_ALVO_TELA,
                     centerOrigin = Position(0f, 0f, 0f)
                 )
 
@@ -400,14 +410,18 @@ class CameraFragment : Fragment() {
 
             // Coordenadas da câmera: x = direita, y = cima, -z = à frente.
             val p = pose.transformPoint(
-                floatArrayOf(x * 0.3f, y * 0.7f - 0.3f, -1.2f)
+                floatArrayOf(x * 0.15f, y * 0.35f - 0.1f, -1.2f)
             )
 
             return Position(p[0], p[1], p[2])
         }
 
         // Câmera virtual em (0, 0, 3) olhando para a origem.
-        return Position(x * 0.45f, y * 1.1f - 0.3f, 0.5f)
+        return Position(
+            x * ALCANCE_X_TELA,
+            ALTURA_MIN_TELA + y * (ALTURA_MAX_TELA - ALTURA_MIN_TELA),
+            0.5f
+        )
     }
 
     private fun removerAlvo(alvo: ModelNode) {
