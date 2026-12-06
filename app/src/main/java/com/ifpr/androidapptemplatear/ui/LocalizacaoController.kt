@@ -10,234 +10,168 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
+/**
+ * Cuida da localização do jogador:
+ *  - pede a permissão de localização;
+ *  - recebe as posições do LocationManager (GPS e rede);
+ *  - mostra o endereço atual na tela (Geocoder, fora da thread da interface);
+ *  - compara as coordenadas com os pontos turísticos cadastrados e,
+ *    ao entrar no raio de um ponto, sorteia um modelo 3D (.glb) e avisa
+ *    a tela da câmera pelo callback "aoEncontrarModelo".
+ *
+ * A tela da câmera continua responsável por carregar e mostrar o modelo.
+ * O controlador começa quando a tela fica visível e para ao sair dela.
+ */
 class LocalizacaoController(
     private val fragment: Fragment
-) : DefaultLifecycleObserver, LocationListener {
+) : LocationListener, DefaultLifecycleObserver {
 
-    private data class Lugar(
+    /** Um ponto turístico: o raio é medido a partir desta coordenada. */
+    data class Lugar(
+        val nome: String,
         val latitude: Double,
         val longitude: Double
     )
 
     companion object {
-        private const val RAIO_ENTRADA = 100f
+        /** Entrada: o encontro acontece a até 100 m do ponto. */
+        const val RAIO_ENTRADA_M = 100f
 
-        // Evita novos sorteios por pequenas oscilações do GPS.
-        private const val RAIO_SAIDA = 125f
+        /** Saída: só libera uma nova visita depois de passar de 125 m. */
+        const val RAIO_SAIDA_M = 125f
 
-        private const val PRECISAO_MAXIMA = 50f
-        private const val INTERVALO_ENDERECO = 30_000L
-        private const val IDADE_MAXIMA_LOCALIZACAO = 30_000L
-    }
+        private const val INTERVALO_MS = 5_000L
+        private const val DESLOCAMENTO_MINIMO_M = 5f
 
-    /*
-     * Coordenadas de referência dos pontos de encontro.
-     * O raio é calculado a partir de cada coordenada.
-     */
-    private val lugares = listOf(
-        // Catedral Sant'Ana
-        Lugar(
-            latitude = -25.097922,
-            longitude = -50.159264
-        ),
-
-        // Igreja dos Polacos
-        Lugar(
-            latitude = -25.094904,
-            longitude = -50.163075
-        ),
-
-        // Parque Estadual de Vila Velha
-        Lugar(
-            latitude = -25.246243,
-            longitude = -50.021782
-        )
-    )
-
-    private var manager: LocationManager? = null
-    private var owner: LifecycleOwner? = null
-
-    private var camada: FrameLayout? = null
-    private var enderecoView: TextView? = null
-    private var botao: Button? = null
-
-    private var aoEncontrarModelo: ((String) -> Unit)? = null
-
-    private var modelos: List<String> = emptyList()
-    private var lugarAtual: Lugar? = null
-
-    private var monitorando = false
-    private var enderecoAtual: String? = null
-
-    private var enderecoJob: Job? = null
-    private var ultimaConsultaEndereco: Location? = null
-    private var instanteConsultaEndereco = 0L
-
-    /*
-     * Instancie este controlador como propriedade da CameraFragment,
-     * antes de seus métodos de ciclo de vida.
-     */
-    private val permissoes = fragment.registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        val telaVisivel = owner
-            ?.lifecycle
-            ?.currentState
-            ?.isAtLeast(Lifecycle.State.STARTED) == true
-
-        if (telaVisivel) {
-            iniciar()
-        }
-    }
-
-    fun conectar(
-        parent: ViewGroup,
-        aoEncontrar: (String) -> Unit
-    ) {
-        check(owner == null) {
-            "O controlador já está conectado a uma tela."
-        }
-
-        val context = fragment.requireContext()
-
-        owner = fragment.viewLifecycleOwner
-        aoEncontrarModelo = aoEncontrar
-
-        manager = context.getSystemService(
-            Context.LOCATION_SERVICE
-        ) as LocationManager
-
-        modelos = runCatching {
-            context.assets.list("")
-                ?.filter { arquivo ->
-                    arquivo.endsWith(".glb", ignoreCase = true)
-                }
-                ?.sorted()
-                ?: emptyList()
-        }.getOrDefault(emptyList())
-
-        criarPainel(parent)
-
-        owner?.lifecycle?.addObserver(this)
+        /** Posições antigas ou imprecisas não geram encontros. */
+        private const val IDADE_MAXIMA_MS = 60_000L
+        private const val PRECISAO_MAXIMA_M = 50f
     }
 
     /**
-     * Cria o painel por código, sem alterar os layouts XML.
+     * Pontos turísticos de Ponta Grossa e região (mínimo de cinco).
+     * Coordenadas: latitude, longitude. Para trocar ou acrescentar,
+     * clique com o botão direito no ponto no Google Maps e copie.
      */
-    private fun criarPainel(parent: ViewGroup) {
-        val context = fragment.requireContext()
-
-        val painel = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-
-            setPadding(
-                dp(12),
-                dp(10),
-                dp(12),
-                dp(10)
-            )
-
-            setBackgroundColor(
-                Color.argb(205, 25, 30, 35)
-            )
-        }
-
-        enderecoView = TextView(context).apply {
-            text = "Ative a localização para exibir o endereço atual."
-            textSize = 14f
-            setTextColor(Color.WHITE)
-        }
-
-        botao = Button(context).apply {
-            text = "Ativar localização"
-
-            setOnClickListener {
-                if (temPermissaoPrecisa()) {
-                    iniciar()
-                } else {
-                    permissoes.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
-                }
-            }
-        }
-
-        painel.addView(enderecoView)
-        painel.addView(botao)
-
-        val layer = FrameLayout(context).apply {
-            id = View.generateViewId()
-        }
-
-        layer.addView(
-            painel,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            ).apply {
-                leftMargin = dp(12)
-                rightMargin = dp(12)
-
-                // Ajuste para posicionar abaixo do logotipo.
-                topMargin = dp(170)
-            }
+    private val lugares = listOf(
+        Lugar(
+            nome = "Catedral Sant'Ana",
+            latitude = -25.097922,
+            longitude = -50.159264
+        ),
+        Lugar(
+            nome = "Buraco do Padre",
+            latitude = -25.171792,
+            longitude = -49.968547
+        ),
+        Lugar(
+            nome = "Arenitos - Parque Estadual de Vila Velha",
+            latitude = -25.252578,
+            longitude = -50.001514
+        ),
+        Lugar(
+            nome = "Furnas - Parque Estadual de Vila Velha",
+            latitude = -25.222817,
+            longitude = -50.040250
+        ),
+        Lugar(
+            nome = "Lagoa Dourada - Parque Estadual de Vila Velha",
+            latitude = -25.243636,
+            longitude = -50.031061
         )
 
-        val parametros = if (parent is ConstraintLayout) {
-            ConstraintLayout.LayoutParams(0, 0).apply {
-                topToTop = ConstraintLayout.LayoutParams.PARENT_ID
-                bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
-                startToStart = ConstraintLayout.LayoutParams.PARENT_ID
-                endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+        // PARA TESTAR PERTO DE VOCÊ: tire as barras da linha abaixo e
+        // troque pelas coordenadas do lugar onde você está.
+        // , Lugar("Ponto de teste", latitude = 0.0, longitude = 0.0)
+    )
+
+    /** Ponto em que o jogador está agora (null = fora de qualquer área). */
+    var lugarAtual: Lugar? = null
+        private set
+
+    /** Avisado quando o jogador encontra um modelo (nome do arquivo .glb). */
+    var aoEncontrarModelo: ((String) -> Unit)? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var locationManager: LocationManager? = null
+    private var textoEndereco: TextView? = null
+    private var painel: TextView? = null
+    private var consultandoEndereco = false
+    private var pediuPermissao = false
+
+    private val permissionLauncher =
+        fragment.registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) {
+            if (temPermissao()) {
+                iniciarAtualizacoes()
+            } else {
+                mostrarTexto("Permissão de localização negada.")
             }
-        } else {
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
         }
 
-        parent.addView(layer, parametros)
-        camada = layer
+    // ---- Ligação com a tela ---------------------------------------------
+
+    /**
+     * Cria o painel de endereço (por código) dentro do [parent] e passa a
+     * acompanhar o ciclo de vida da tela.
+     */
+    fun conectar(parent: ViewGroup, aoEncontrar: (String) -> Unit) {
+        aoEncontrarModelo = aoEncontrar
+
+        criarPainel(parent)
+
+        fragment.viewLifecycleOwner.lifecycle.addObserver(this)
+    }
+
+    /**
+     * Pede a permissão de localização (uma vez) e começa a receber posições.
+     * Chamado quando a partida começa.
+     */
+    fun iniciar() {
+        when {
+            temPermissao() -> iniciarAtualizacoes()
+
+            !pediuPermissao -> {
+                pediuPermissao = true
+                permissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+
+            else -> mostrarTexto("Permissão de localização negada.")
+        }
+    }
+
+    /** Nova partida: libera uma nova visita ao ponto onde o jogador está. */
+    fun reiniciarVisita() {
+        lugarAtual = null
+    }
+
+    fun parar() {
+        locationManager?.removeUpdates(this)
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        if (temPermissaoPrecisa()) {
-            iniciar()
-        } else {
-            mostrarAcao(
-                mensagem = "Permita a localização precisa para continuar.",
-                textoBotao = "Ativar localização"
-            )
-        }
+        if (temPermissao()) iniciarAtualizacoes()
     }
 
     override fun onStop(owner: LifecycleOwner) {
@@ -247,187 +181,141 @@ class LocalizacaoController(
     override fun onDestroy(owner: LifecycleOwner) {
         parar()
 
-        camada?.let { layer ->
-            (layer.parent as? ViewGroup)?.removeView(layer)
-        }
-
-        owner.lifecycle.removeObserver(this)
-
-        camada = null
-        enderecoView = null
-        botao = null
+        painel?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        painel = null
+        textoEndereco = null
 
         aoEncontrarModelo = null
-        manager = null
-        this.owner = null
-
-        enderecoAtual = null
+        owner.lifecycle.removeObserver(this)
     }
 
-    private fun temPermissaoPrecisa(): Boolean {
+    // ---- Localização -----------------------------------------------------
+
+    private fun temPermissao(): Boolean {
         val context = fragment.context ?: return false
 
-        return ContextCompat.checkSelfPermission(
+        val precisa = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
+
+        val aproximada = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        return precisa || aproximada
     }
 
     @SuppressLint("MissingPermission")
-    private fun iniciar() {
-        if (monitorando) return
+    private fun iniciarAtualizacoes() {
+        val context = fragment.context ?: return
 
-        if (!temPermissaoPrecisa()) {
-            mostrarAcao(
-                mensagem = "Permita a localização precisa para continuar.",
-                textoBotao = "Ativar localização"
-            )
-            return
-        }
+        val manager =
+            context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                ?: return
 
-        val locationManager = manager ?: return
+        locationManager = manager
+        manager.removeUpdates(this)
 
-        val provedores = listOf(
+        var recebendo = false
+
+        for (provedor in listOf(
             LocationManager.GPS_PROVIDER,
             LocationManager.NETWORK_PROVIDER
-        ).filter { provedor ->
-            runCatching {
-                locationManager.isProviderEnabled(provedor)
-            }.getOrDefault(false)
-        }
-
-        if (provedores.isEmpty()) {
-            mostrarAcao(
-                mensagem = "Ative a localização do aparelho.",
-                textoBotao = "Tentar novamente"
-            )
-            return
-        }
-
-        var registrado = false
-
-        for (provedor in provedores) {
+        )) {
             try {
-                locationManager.requestLocationUpdates(
+                if (!manager.isProviderEnabled(provedor)) continue
+
+                manager.requestLocationUpdates(
                     provedor,
-                    5_000L,
-                    5f,
+                    INTERVALO_MS,
+                    DESLOCAMENTO_MINIMO_M,
                     this,
                     Looper.getMainLooper()
                 )
 
-                registrado = true
+                recebendo = true
+
+                // Usa a última posição conhecida para mostrar o endereço logo.
+                manager.getLastKnownLocation(provedor)?.let { onLocationChanged(it) }
 
             } catch (_: SecurityException) {
-                // A permissão pode ter sido revogada.
-
+                // Sem a permissão exigida por este provedor.
             } catch (_: IllegalArgumentException) {
-                // O provedor pode ter ficado indisponível.
+                // Provedor indisponível neste aparelho.
             }
         }
 
-        monitorando = registrado
-
-        if (registrado) {
-            // Após ativar, o painel mostra somente o endereço.
-            botao?.visibility = View.GONE
-            enderecoView?.text = "Obtendo endereço atual…"
-
-        } else {
-            mostrarAcao(
-                mensagem = "Não foi possível iniciar a localização.",
-                textoBotao = "Tentar novamente"
-            )
-        }
-    }
-
-    private fun parar() {
-        monitorando = false
-
-        runCatching {
-            manager?.removeUpdates(this)
-        }
-
-        enderecoJob?.cancel()
-        enderecoJob = null
-
-        ultimaConsultaEndereco = null
-        instanteConsultaEndereco = 0L
-    }
-
-    private fun mostrarAcao(
-        mensagem: String,
-        textoBotao: String
-    ) {
-        enderecoView?.text = mensagem
-
-        botao?.apply {
-            text = textoBotao
-            visibility = View.VISIBLE
-            isEnabled = true
+        if (!recebendo) {
+            mostrarTexto("Ative a localização do aparelho.")
+        } else if (textoEndereco?.text.isNullOrBlank()) {
+            mostrarTexto("Buscando localização…")
         }
     }
 
     override fun onLocationChanged(location: Location) {
-        if (!monitorando) return
-
-        val idadeMs = (
-                SystemClock.elapsedRealtimeNanos() -
-                        location.elapsedRealtimeNanos
-                ) / 1_000_000L
-
-        if (idadeMs !in 0L..IDADE_MAXIMA_LOCALIZACAO) {
-            return
-        }
-
-        // O endereço é atualizado independentemente dos encontros.
         atualizarEndereco(location)
-
-        // Exige maior precisão para detectar o raio de 100 metros.
-        if (
-            !location.hasAccuracy() ||
-            location.accuracy > PRECISAO_MAXIMA
-        ) {
-            return
-        }
-
-        verificarLugares(location)
+        verificarEncontro(location)
     }
 
-    /**
-     * Utiliza as coordenadas internamente, sem exibi-las na tela.
-     */
-    private fun verificarLugares(location: Location) {
-        lugarAtual?.let { lugar ->
-            // Mantém o mesmo encontro enquanto não sair dos 125 m.
-            if (distancia(location, lugar) <= RAIO_SAIDA) {
-                return
-            }
-
-            lugarAtual = null
-        }
-
-        val lugarEncontrado = lugares
-            .filter { lugar ->
-                distancia(location, lugar) <= RAIO_ENTRADA
-            }
-            .minByOrNull { lugar ->
-                distancia(location, lugar)
-            }
-            ?: return
-
-        if (modelos.isEmpty()) return
-
-        lugarAtual = lugarEncontrado
-
-        // Não exibe mensagens sobre o objeto ou o local.
-        aoEncontrarModelo?.invoke(modelos.random())
+    // O Android antigo (API 24 a 29) exige estes três métodos.
+    @Deprecated("Exigido por versões antigas do Android")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {
     }
 
-    private fun distancia(
-        location: Location,
-        lugar: Lugar
-    ): Float {
+    override fun onProviderEnabled(provider: String) {
+        if (temPermissao()) iniciarAtualizacoes()
+    }
+
+    override fun onProviderDisabled(provider: String) {
+    }
+
+    // ---- Endereço ----------------------------------------------------------
+
+    /** O Geocoder faz rede: roda em outra thread para não travar a tela. */
+    @Suppress("DEPRECATION")
+    private fun atualizarEndereco(location: Location) {
+        val context = fragment.context?.applicationContext ?: return
+
+        if (consultandoEndereco) return
+        consultandoEndereco = true
+
+        Thread {
+            val endereco: String? = try {
+                if (Geocoder.isPresent()) {
+                    Geocoder(context, Locale("pt", "BR"))
+                        .getFromLocation(
+                            location.latitude,
+                            location.longitude,
+                            1
+                        )
+                        ?.firstOrNull()
+                        ?.getAddressLine(0)
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            handler.post {
+                consultandoEndereco = false
+
+                mostrarTexto(
+                    if (endereco.isNullOrBlank()) {
+                        "Endereço indisponível"
+                    } else {
+                        endereco
+                    }
+                )
+            }
+        }.start()
+    }
+
+    // ---- Encontros ---------------------------------------------------------
+
+    private fun distanciaEmMetros(location: Location, lugar: Lugar): Float {
         val resultado = FloatArray(1)
 
         Location.distanceBetween(
@@ -441,108 +329,110 @@ class LocalizacaoController(
         return resultado[0]
     }
 
-    /**
-     * Consulta o endereço sem bloquear a interface.
-     * Nunca exibe latitude ou longitude.
-     */
-    private fun atualizarEndereco(location: Location) {
-        val agora = SystemClock.elapsedRealtime()
-        val anterior = ultimaConsultaEndereco
+    private fun verificarEncontro(location: Location) {
+        // Posição antiga ou imprecisa não gera encontro.
+        val idadeMs =
+            (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) /
+                    1_000_000L
 
-        /*
-         * Atualiza após 30 segundos ou deslocamento de 50 metros.
-         * Evita consultar o serviço a cada atualização do GPS.
-         */
-        if (
-            anterior != null &&
-            agora - instanteConsultaEndereco < INTERVALO_ENDERECO &&
-            anterior.distanceTo(location) < 50f
-        ) {
-            return
-        }
+        if (idadeMs > IDADE_MAXIMA_MS) return
+        if (!location.hasAccuracy() || location.accuracy > PRECISAO_MAXIMA_M) return
 
-        if (enderecoJob?.isActive == true) return
+        // Já está em um ponto: só libera nova visita depois de passar de 125 m.
+        val atual = lugarAtual
 
-        ultimaConsultaEndereco = Location(location)
-        instanteConsultaEndereco = agora
-
-        val context = fragment.requireContext().applicationContext
-
-        enderecoJob = owner?.lifecycleScope?.launch {
-            val endereco = withContext(Dispatchers.IO) {
-                try {
-                    if (!Geocoder.isPresent()) {
-                        null
-                    } else {
-                        /*
-                         * A chamada síncrona roda na thread de IO
-                         * para atender também Androids anteriores à API 33.
-                         */
-                        @Suppress("DEPRECATION")
-                        val resultados = Geocoder(
-                            context,
-                            Locale("pt", "BR")
-                        ).getFromLocation(
-                            location.latitude,
-                            location.longitude,
-                            1
-                        )
-
-                        resultados
-                            ?.firstOrNull()
-                            ?.getAddressLine(0)
-                            ?.takeIf { it.isNotBlank() }
-                    }
-
-                } catch (e: CancellationException) {
-                    throw e
-
-                } catch (_: Exception) {
-                    null
-                }
+        if (atual != null) {
+            if (distanciaEmMetros(location, atual) > RAIO_SAIDA_M) {
+                lugarAtual = null
+            } else {
+                return
             }
+        }
 
-            enderecoAtual = endereco
+        // Entrou na área (até 100 m) de algum ponto? Fica com o mais próximo.
+        val lugar = lugares
+            .map { it to distanciaEmMetros(location, it) }
+            .filter { it.second <= RAIO_ENTRADA_M }
+            .minByOrNull { it.second }
+            ?.first
+            ?: return
 
-            enderecoView?.text = enderecoAtual
-                ?: "Endereço atual indisponível."
+        val modelos = listarModelos()
+        if (modelos.isEmpty()) return
+
+        lugarAtual = lugar
+
+        val sorteado = modelos.random()
+        aoEncontrarModelo?.invoke(sorteado)
+    }
+
+    /** Arquivos .glb na raiz da pasta assets. */
+    private fun listarModelos(): List<String> {
+        val assets = fragment.context?.assets ?: return emptyList()
+
+        return try {
+            assets.list("")
+                ?.filter { it.endsWith(".glb", ignoreCase = true) }
+                ?.sorted()
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
-    override fun onProviderDisabled(provider: String) {
-        if (!monitorando) return
+    // ---- Interface (painel de endereço, criado por código) -----------------
 
-        val algumProvedorAtivo = listOf(
-            LocationManager.GPS_PROVIDER,
-            LocationManager.NETWORK_PROVIDER
-        ).any { nome ->
-            runCatching {
-                manager?.isProviderEnabled(nome) == true
-            }.getOrDefault(false)
+    private fun criarPainel(parent: ViewGroup) {
+        val context = fragment.requireContext()
+
+        // Recria o painel se a tela foi recriada.
+        painel?.let { (it.parent as? ViewGroup)?.removeView(it) }
+
+        val texto = TextView(context).apply {
+            text = "Buscando localização…"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(190, 25, 30, 35))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            maxLines = 2
         }
 
-        if (!algumProvedorAtivo) {
-            parar()
-
-            mostrarAcao(
-                mensagem = "Localização desativada. Ative o GPS.",
-                textoBotao = "Tentar novamente"
-            )
+        val parametros = if (parent is ConstraintLayout) {
+            ConstraintLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+                topMargin = dp(60)
+                marginStart = dp(12)
+                marginEnd = dp(12)
+            }
+        } else {
+            ViewGroup.MarginLayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(60)
+                marginStart = dp(12)
+                marginEnd = dp(12)
+            }
         }
+
+        parent.addView(texto, parametros)
+        texto.bringToFront()
+
+        painel = texto
+        textoEndereco = texto
     }
 
-    override fun onProviderEnabled(provider: String) = Unit
-
-    @Deprecated("Callback utilizado em versões antigas do Android")
-    override fun onStatusChanged(
-        provider: String?,
-        status: Int,
-        extras: Bundle?
-    ) = Unit
+    private fun mostrarTexto(texto: String) {
+        textoEndereco?.text = texto
+    }
 
     private fun dp(valor: Int): Int {
-        return (
-                valor * fragment.resources.displayMetrics.density
-                ).toInt()
+        return (valor * fragment.resources.displayMetrics.density).toInt()
     }
 }
