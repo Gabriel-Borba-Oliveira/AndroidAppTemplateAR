@@ -70,7 +70,8 @@ class LocalizacaoController(
             nome = "Lagoa Dourada - Parque Estadual de Vila Velha",
             latitude = -25.243636,
             longitude = -50.031061
-        )
+        ),
+        Lugar(nome = "Ponto de teste", latitude = -25.057708, longitude = -50.219206)
 
     )
 
