@@ -96,7 +96,7 @@ class LocalizacaoController(
 
         // PARA TESTAR PERTO DE VOCÊ: tire as barras da linha abaixo e
         // troque pelas coordenadas do lugar onde você está.
-        // , Lugar("Ponto de teste", latitude = 0.0, longitude = 0.0)
+        , Lugar("Ponto de teste", latitude = -25.057714, longitude = -50.218969)
     )
 
     /** Ponto em que o jogador está agora (null = fora de qualquer área). */
