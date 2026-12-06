@@ -20,11 +20,10 @@ android {
 
     buildTypes {
         release {
-            // Enables code-related app optimization.
             isMinifyEnabled = false
 
             proguardFiles(
-                // Default file with automatically generated optimization rules.
+
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )

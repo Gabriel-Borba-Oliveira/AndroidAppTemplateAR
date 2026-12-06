@@ -11,18 +11,11 @@ class SharedModelViewModel : ViewModel() {
         selectedModel.value = modelPath
     }
 
-    // ---- Pontuação por modelo encontrado ----------------------------------
-
     private val _pontuacao = MutableLiveData(0)
     val pontuacao: LiveData<Int> = _pontuacao
 
-    /** Nomes dos arquivos já encontrados nesta partida. */
     private val modelosEncontrados = mutableSetOf<String>()
 
-    /**
-     * Soma 10 pontos somente se o modelo ainda não foi encontrado na partida.
-     * Retorna true quando pontuou, false quando o modelo já era conhecido.
-     */
     fun registrarEncontro(arquivo: String): Boolean {
         val novo = modelosEncontrados.add(arquivo)
 

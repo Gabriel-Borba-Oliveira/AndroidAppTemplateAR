@@ -10,12 +10,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.ifpr.androidapptemplatear.MainActivity
 
-/**
- * Tela exibida quando a partida termina.
- * Recebe o motivo da derrota (e a pontuação) pela Intent.
- */
 class GameOverActivity : AppCompatActivity() {
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -80,7 +75,6 @@ class GameOverActivity : AppCompatActivity() {
         painel.addView(MaterialButton(this).apply {
             text = "Jogar novamente"
             setOnClickListener {
-                // Nova MainActivity = novo GameViewModel = partida zerada.
                 startActivity(
                     Intent(this@GameOverActivity, MainActivity::class.java)
                 )

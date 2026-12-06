@@ -18,7 +18,6 @@ import androidx.navigation.fragment.findNavController
 import com.ifpr.androidapptemplatear.R
 
 class ChangeObjectFragment : Fragment() {
-
     private lateinit var sharedViewModel: SharedModelViewModel
 
     override fun onCreateView(
@@ -45,12 +44,7 @@ class ChangeObjectFragment : Fragment() {
         carregarModelos()
     }
 
-    /**
-     * Procura automaticamente todos os arquivos .glb
-     * existentes na pasta assets.
-     */
     private fun carregarModelos() {
-
         val container =
             view?.findViewById<LinearLayout>(R.id.categoryContainer)
 
@@ -82,13 +76,8 @@ class ChangeObjectFragment : Fragment() {
         }
     }
 
-    /**
-     * Adiciona o título da lista de modelos.
-     */
     private fun adicionarTitulo(container: LinearLayout?) {
-
         val titulo = TextView(requireContext()).apply {
-
             text = "Modelos 3D"
 
             setTextSize(
@@ -111,16 +100,11 @@ class ChangeObjectFragment : Fragment() {
         container?.addView(titulo)
     }
 
-    /**
-     * Cria um item da lista para cada modelo encontrado.
-     */
     private fun adicionarModelo(
         container: LinearLayout?,
         arquivo: String
     ) {
-
         val itemLayout = LinearLayout(requireContext()).apply {
-
             orientation = LinearLayout.HORIZONTAL
 
             gravity = Gravity.CENTER_VERTICAL
@@ -138,14 +122,6 @@ class ChangeObjectFragment : Fragment() {
             )
         }
 
-        /*
-         * Remove a extensão .glb e deixa o nome
-         * mais amigável para exibição.
-         *
-         * Exemplo:
-         * pikachu.glb -> Pikachu
-         * cadeira_escolar.glb -> Cadeira escolar
-         */
         val nomeModelo = arquivo
             .removeSuffix(".glb")
             .removeSuffix(".GLB")
@@ -159,7 +135,6 @@ class ChangeObjectFragment : Fragment() {
             }
 
         val nome = TextView(requireContext()).apply {
-
             text = nomeModelo
 
             setTextSize(
@@ -177,20 +152,11 @@ class ChangeObjectFragment : Fragment() {
         }
 
         val botao = Button(requireContext()).apply {
-
             text = "Exibir"
 
             setOnClickListener {
-
-                /*
-                 * Informa para a tela da câmera
-                 * qual modelo deve ser carregado.
-                 */
                 sharedViewModel.selectModel(arquivo)
 
-                /*
-                 * Abre a tela de Realidade Aumentada.
-                 */
                 findNavController().navigate(
                     R.id.navigation_camera
                 )
@@ -205,20 +171,14 @@ class ChangeObjectFragment : Fragment() {
         adicionarDivisor(container)
     }
 
-    /**
-     * Adiciona uma linha separando os modelos.
-     */
     private fun adicionarDivisor(
         container: LinearLayout?
     ) {
-
         val divisor = View(requireContext()).apply {
-
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 1
             ).apply {
-
                 topMargin = 4
                 bottomMargin = 4
             }

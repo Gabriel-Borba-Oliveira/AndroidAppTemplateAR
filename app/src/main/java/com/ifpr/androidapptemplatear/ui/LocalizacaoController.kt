@@ -24,23 +24,9 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import java.util.Locale
 
-/**
- * Cuida da localização do jogador:
- *  - pede a permissão de localização;
- *  - recebe as posições do LocationManager (GPS e rede);
- *  - mostra o endereço atual na tela (Geocoder, fora da thread da interface);
- *  - compara as coordenadas com os pontos turísticos cadastrados e,
- *    ao entrar no raio de um ponto, sorteia um modelo 3D (.glb) e avisa
- *    a tela da câmera pelo callback "aoEncontrarModelo".
- *
- * A tela da câmera continua responsável por carregar e mostrar o modelo.
- * O controlador começa quando a tela fica visível e para ao sair dela.
- */
 class LocalizacaoController(
     private val fragment: Fragment
 ) : LocationListener, DefaultLifecycleObserver {
-
-    /** Um ponto turístico: o raio é medido a partir desta coordenada. */
     data class Lugar(
         val nome: String,
         val latitude: Double,
@@ -48,25 +34,17 @@ class LocalizacaoController(
     )
 
     companion object {
-        /** Entrada: o encontro acontece a até 100 m do ponto. */
         const val RAIO_ENTRADA_M = 100f
 
-        /** Saída: só libera uma nova visita depois de passar de 125 m. */
         const val RAIO_SAIDA_M = 125f
 
         private const val INTERVALO_MS = 5_000L
         private const val DESLOCAMENTO_MINIMO_M = 5f
 
-        /** Posições antigas ou imprecisas não geram encontros. */
         private const val IDADE_MAXIMA_MS = 60_000L
         private const val PRECISAO_MAXIMA_M = 50f
     }
 
-    /**
-     * Pontos turísticos de Ponta Grossa e região (mínimo de cinco).
-     * Coordenadas: latitude, longitude. Para trocar ou acrescentar,
-     * clique com o botão direito no ponto no Google Maps e copie.
-     */
     private val lugares = listOf(
         Lugar(
             nome = "Catedral Sant'Ana",
@@ -94,16 +72,11 @@ class LocalizacaoController(
             longitude = -50.031061
         )
 
-        // PARA TESTAR PERTO DE VOCÊ: tire as barras da linha abaixo e
-        // troque pelas coordenadas do lugar onde você está.
-        , Lugar("Ponto de teste", latitude = -25.057714, longitude = -50.218969)
     )
 
-    /** Ponto em que o jogador está agora (null = fora de qualquer área). */
     var lugarAtual: Lugar? = null
         private set
 
-    /** Avisado quando o jogador encontra um modelo (nome do arquivo .glb). */
     var aoEncontrarModelo: ((String) -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -125,12 +98,6 @@ class LocalizacaoController(
             }
         }
 
-    // ---- Ligação com a tela ---------------------------------------------
-
-    /**
-     * Cria o painel de endereço (por código) dentro do [parent] e passa a
-     * acompanhar o ciclo de vida da tela.
-     */
     fun conectar(parent: ViewGroup, aoEncontrar: (String) -> Unit) {
         aoEncontrarModelo = aoEncontrar
 
@@ -139,10 +106,6 @@ class LocalizacaoController(
         fragment.viewLifecycleOwner.lifecycle.addObserver(this)
     }
 
-    /**
-     * Pede a permissão de localização (uma vez) e começa a receber posições.
-     * Chamado quando a partida começa.
-     */
     fun iniciar() {
         when {
             temPermissao() -> iniciarAtualizacoes()
@@ -161,7 +124,6 @@ class LocalizacaoController(
         }
     }
 
-    /** Nova partida: libera uma nova visita ao ponto onde o jogador está. */
     fun reiniciarVisita() {
         lugarAtual = null
     }
@@ -188,8 +150,6 @@ class LocalizacaoController(
         aoEncontrarModelo = null
         owner.lifecycle.removeObserver(this)
     }
-
-    // ---- Localização -----------------------------------------------------
 
     private fun temPermissao(): Boolean {
         val context = fragment.context ?: return false
@@ -237,13 +197,9 @@ class LocalizacaoController(
 
                 recebendo = true
 
-                // Usa a última posição conhecida para mostrar o endereço logo.
                 manager.getLastKnownLocation(provedor)?.let { onLocationChanged(it) }
-
             } catch (_: SecurityException) {
-                // Sem a permissão exigida por este provedor.
             } catch (_: IllegalArgumentException) {
-                // Provedor indisponível neste aparelho.
             }
         }
 
@@ -259,7 +215,6 @@ class LocalizacaoController(
         verificarEncontro(location)
     }
 
-    // O Android antigo (API 24 a 29) exige estes três métodos.
     @Deprecated("Exigido por versões antigas do Android")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {
     }
@@ -271,9 +226,6 @@ class LocalizacaoController(
     override fun onProviderDisabled(provider: String) {
     }
 
-    // ---- Endereço ----------------------------------------------------------
-
-    /** O Geocoder faz rede: roda em outra thread para não travar a tela. */
     @Suppress("DEPRECATION")
     private fun atualizarEndereco(location: Location) {
         val context = fragment.context?.applicationContext ?: return
@@ -313,8 +265,6 @@ class LocalizacaoController(
         }.start()
     }
 
-    // ---- Encontros ---------------------------------------------------------
-
     private fun distanciaEmMetros(location: Location, lugar: Lugar): Float {
         val resultado = FloatArray(1)
 
@@ -330,7 +280,6 @@ class LocalizacaoController(
     }
 
     private fun verificarEncontro(location: Location) {
-        // Posição antiga ou imprecisa não gera encontro.
         val idadeMs =
             (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) /
                     1_000_000L
@@ -338,7 +287,6 @@ class LocalizacaoController(
         if (idadeMs > IDADE_MAXIMA_MS) return
         if (!location.hasAccuracy() || location.accuracy > PRECISAO_MAXIMA_M) return
 
-        // Já está em um ponto: só libera nova visita depois de passar de 125 m.
         val atual = lugarAtual
 
         if (atual != null) {
@@ -349,7 +297,6 @@ class LocalizacaoController(
             }
         }
 
-        // Entrou na área (até 100 m) de algum ponto? Fica com o mais próximo.
         val lugar = lugares
             .map { it to distanciaEmMetros(location, it) }
             .filter { it.second <= RAIO_ENTRADA_M }
@@ -366,7 +313,6 @@ class LocalizacaoController(
         aoEncontrarModelo?.invoke(sorteado)
     }
 
-    /** Arquivos .glb na raiz da pasta assets. */
     private fun listarModelos(): List<String> {
         val assets = fragment.context?.assets ?: return emptyList()
 
@@ -380,12 +326,9 @@ class LocalizacaoController(
         }
     }
 
-    // ---- Interface (painel de endereço, criado por código) -----------------
-
     private fun criarPainel(parent: ViewGroup) {
         val context = fragment.requireContext()
 
-        // Recria o painel se a tela foi recriada.
         painel?.let { (it.parent as? ViewGroup)?.removeView(it) }
 
         val texto = TextView(context).apply {

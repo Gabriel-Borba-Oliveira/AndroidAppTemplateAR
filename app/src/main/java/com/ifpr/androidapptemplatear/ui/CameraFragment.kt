@@ -51,7 +51,6 @@ import java.io.File
 import kotlin.random.Random
 
 class CameraFragment : Fragment() {
-
     private enum class Mode {
         CHECKING,
         AR,
@@ -64,30 +63,21 @@ class CameraFragment : Fragment() {
         private const val AR_TIMEOUT_MS = 15000L
         private const val CAMERA_TIMEOUT_MS = 8000L
 
-        // Regras do jogo
         private const val SPAWN_MIN_MS = 1200L
         private const val SPAWN_MAX_MS = 2200L
         private const val TEMPO_ALVO_MS = 2500L
-        private const val CHANCE_OBSTACULO = 35 // em %
+        private const val CHANCE_OBSTACULO = 35
 
-        // Modelos 3D (.glb da pasta assets) usados como alvos
         private const val ARQUIVO_ITEM = "coin.glb"
         private const val ARQUIVO_OBSTACULO = "crystal.glb"
 
-        // Som de fundo em loop (ambient.wav). Mude para true para ligar.
-        private const val SOM_AMBIENTE_ATIVO = false
+        private const val ESCALA_ALVO_TELA = 0.22f
+        private const val ESCALA_ALVO_AR = 0.10f
 
-        // Tamanho dos alvos (em metros / unidades da cena)
-        private const val ESCALA_ALVO_TELA = 0.22f // modo câmera/sem AR
-        private const val ESCALA_ALVO_AR = 0.10f   // modo AR
-
-        // Onde os alvos podem aparecer (modo câmera/sem AR): metade da
-        // largura e faixa de altura. Diminua se ainda saírem da tela.
         private const val ALCANCE_X_TELA = 0.22f
         private const val ALTURA_MIN_TELA = -0.05f
         private const val ALTURA_MAX_TELA = 0.55f
 
-        // Nomes mostrados na tela de regras (troque junto com os arquivos)
         private const val NOME_ITEM = "moedas"
         private const val NOME_OBSTACULO = "cristais"
     }
@@ -125,10 +115,8 @@ class CameraFragment : Fragment() {
 
     private lateinit var sharedViewModel: SharedModelViewModel
 
-    // Localização, endereço e encontros com os pontos turísticos
     private val localizacaoController = LocalizacaoController(this)
 
-    // ---- Estado e interface do jogo (vidas, pontos e condição de derrota)
     private lateinit var gameViewModel: GameViewModel
     private var scoreText: TextView? = null
     private var livesText: TextView? = null
@@ -136,7 +124,6 @@ class CameraFragment : Fragment() {
     private var ultimaPoseCamera: Pose? = null
     private var spawnJob: Job? = null
     private var rulesDialog: AlertDialog? = null
-    private var ambientPlayer: MediaPlayer? = null
 
     private val permissionLauncher =
         registerForActivityResult(
@@ -207,14 +194,12 @@ class CameraFragment : Fragment() {
             }
         }
 
-        // Pontuação por modelo novo encontrado (aparece acima do botão).
         val textoPontos = view.findViewById<TextView>(R.id.textPontuacao)
 
         sharedViewModel.pontuacao.observe(viewLifecycleOwner) { pontos ->
             textoPontos.text = "Pontos: $pontos"
         }
 
-        // Cada encontro por localização sorteia um modelo e pode pontuar.
         (view as? ViewGroup)?.let { raiz ->
             localizacaoController.conectar(raiz) { arquivo ->
                 if (gameViewModel.jogoIniciado && !gameViewModel.jogoEncerrado) {
@@ -306,14 +291,6 @@ class CameraFragment : Fragment() {
         placeButton?.bringToFront()
     }
 
-    // =====================================================================
-    //  JOGO: vidas, obstáculos, condição de derrota e Game Over
-    // =====================================================================
-
-    /**
-     * Explica a regra ao jogador antes da partida e só então começa.
-     * Se a partida já começou (ex.: o celular foi girado), retoma direto.
-     */
     private fun prepararPartida() {
         if (gameViewModel.jogoEncerrado) return
 
@@ -338,7 +315,7 @@ class CameraFragment : Fragment() {
             )
             .setCancelable(false)
             .setPositiveButton("Começar") { _, _ ->
-                // Nova partida: zera a pontuação e libera uma nova visita.
+
                 sharedViewModel.reiniciarPontuacao()
                 localizacaoController.reiniciarVisita()
 
@@ -351,11 +328,9 @@ class CameraFragment : Fragment() {
 
     private fun iniciarPartida() {
         if (gameViewModel.jogoEncerrado) return
-        startAmbientSound()
         startSpawner()
     }
 
-    /** Cria alvos em posições aleatórias enquanto a tela está visível. */
     private fun startSpawner() {
         spawnJob?.cancel()
 
@@ -375,11 +350,6 @@ class CameraFragment : Fragment() {
         }
     }
 
-    /**
-     * Cria um alvo 3D (.glb) na cena.
-     * No modo AR, aparece no ambiente, na frente da câmera.
-     * Nos outros modos, aparece na frente da câmera virtual.
-     */
     private fun spawnAlvo() {
         val scene = sceneView ?: return
 
@@ -416,9 +386,7 @@ class CameraFragment : Fragment() {
 
                 node.position = posicao
 
-                // Toque no objeto 3D.
                 node.onSingleTapConfirmed = {
-                    // Remove depois do evento de toque terminar.
                     container?.post { removerAlvo(node) }
 
                     if (obstaculo) {
@@ -433,28 +401,23 @@ class CameraFragment : Fragment() {
                 scene.addChildNode(node)
                 alvos.add(node)
 
-                // O alvo some sozinho se o jogador não tocar nele.
                 delay(TEMPO_ALVO_MS)
                 removerAlvo(node)
-
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Se um alvo falhar, o jogo continua com os próximos.
             }
         }
     }
 
-    /** Sorteia onde o alvo aparece (null se ainda não dá para posicionar). */
     private fun posicaoDoAlvo(): Position? {
-        val x = Random.nextFloat() * 2f - 1f // de -1 a 1
-        val y = Random.nextFloat()           // de 0 a 1
+        val x = Random.nextFloat() * 2f - 1f
+        val y = Random.nextFloat()
 
         if (mode == Mode.AR) {
             val pose = ultimaPoseCamera ?: return null
             if (!arTracking) return null
 
-            // Coordenadas da câmera: x = direita, y = cima, -z = à frente.
             val p = pose.transformPoint(
                 floatArrayOf(x * 0.15f, y * 0.35f - 0.1f, -1.2f)
             )
@@ -462,7 +425,6 @@ class CameraFragment : Fragment() {
             return Position(p[0], p[1], p[2])
         }
 
-        // Câmera virtual em (0, 0, 3) olhando para a origem.
         return Position(
             x * ALCANCE_X_TELA,
             ALTURA_MIN_TELA + y * (ALTURA_MAX_TELA - ALTURA_MIN_TELA),
@@ -471,7 +433,6 @@ class CameraFragment : Fragment() {
     }
 
     private fun removerAlvo(alvo: ModelNode) {
-        // Só remove uma vez, mesmo se for chamado duas vezes.
         if (!alvos.remove(alvo)) return
 
         runCatching {
@@ -484,7 +445,6 @@ class CameraFragment : Fragment() {
         alvos.toList().forEach { removerAlvo(it) }
     }
 
-    /** Ação de coleta: bloqueada depois da derrota. */
     private fun coletarItem() {
         if (gameViewModel.jogoEncerrado) return
 
@@ -492,13 +452,11 @@ class CameraFragment : Fragment() {
         playCollectSound()
     }
 
-    /** Retira uma vida (com intervalo de 1 s entre danos). */
     private fun perderVida() {
         if (gameViewModel.jogoEncerrado) return
 
         val agora = SystemClock.elapsedRealtime()
 
-        // false = ainda dentro do intervalo de proteção: não perde vida.
         if (!gameViewModel.registrarDano(agora)) return
 
         Toast.makeText(
@@ -512,7 +470,6 @@ class CameraFragment : Fragment() {
         }
     }
 
-    /** Para tudo e abre a tela de Game Over. */
     private fun encerrarJogo(motivo: String) {
         if (gameViewModel.jogoEncerrado) return
         gameViewModel.encerrar()
@@ -520,7 +477,6 @@ class CameraFragment : Fragment() {
         spawnJob?.cancel()
         spawnJob = null
         limparAlvos()
-        stopAmbientSound()
         localizacaoController.parar()
 
         val tela = Intent(requireContext(), GameOverActivity::class.java)
@@ -529,7 +485,6 @@ class CameraFragment : Fragment() {
         tela.putExtra("moedas", gameViewModel.pontosAtuais)
         startActivity(tela)
 
-        // Fecha a partida para o botão Voltar não retomá-la.
         requireActivity().finish()
     }
 
@@ -538,55 +493,6 @@ class CameraFragment : Fragment() {
 
         livesText?.text = "♥".repeat(vidas) + "♡".repeat(perdidas)
         livesText?.contentDescription = "Vidas: $vidas"
-    }
-
-    // ---- Sons ----------------------------------------------------------
-
-    private fun startAmbientSound() {
-        if (
-            !SOM_AMBIENTE_ATIVO ||
-            ambientPlayer != null ||
-            !::gameViewModel.isInitialized ||
-            !gameViewModel.jogoIniciado ||
-            gameViewModel.jogoEncerrado
-        ) {
-            return
-        }
-
-        val context = context ?: return
-
-        val player = MediaPlayer()
-
-        try {
-            context.assets.openFd("ambient.wav").use { descriptor ->
-                player.setDataSource(
-                    descriptor.fileDescriptor,
-                    descriptor.startOffset,
-                    descriptor.length
-                )
-            }
-
-            player.isLooping = true
-            player.setVolume(0.18f, 0.18f)
-            player.prepare()
-            player.start()
-
-            ambientPlayer = player
-        } catch (_: Exception) {
-            // O jogo continua mesmo sem o som ambiente.
-            player.release()
-        }
-    }
-
-    private fun stopAmbientSound() {
-        ambientPlayer?.let { player ->
-            runCatching {
-                player.stop()
-                player.release()
-            }
-        }
-
-        ambientPlayer = null
     }
 
     private fun playCollectSound() {
@@ -607,24 +513,9 @@ class CameraFragment : Fragment() {
                 player.start()
             }
         } catch (_: Exception) {
-            // O jogo continua mesmo sem o efeito sonoro.
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        startAmbientSound()
-    }
-
-    override fun onPause() {
-        stopAmbientSound()
-        super.onPause()
-    }
-
-    /**
-     * Identificação por características comuns de emuladores.
-     * Por escolha deste aplicativo, eles iniciam sem ARCore.
-     */
     private fun isEmulator(): Boolean {
         return Build.FINGERPRINT.startsWith("generic") ||
                 Build.FINGERPRINT.startsWith("unknown") ||
@@ -642,7 +533,6 @@ class CameraFragment : Fragment() {
     private fun checkAvailability() {
         availabilityJob?.cancel()
 
-        // Não tenta iniciar ARCore no emulador.
         if (isEmulator()) {
             requestMode(useAr = false)
             return
@@ -815,17 +705,11 @@ class CameraFragment : Fragment() {
 
             startArWatchdog(expected)
             loadModel()
-
         } catch (_: Exception) {
             startPreview(useCamera = true)
         }
     }
 
-    /**
-     * Troca automaticamente quando o ARCore não consegue rastrear.
-     * Conta somente o tempo em que a tela está em primeiro plano.
-     * A ausência de uma superfície, sozinha, não provoca a troca.
-     */
     private fun startArWatchdog(expected: Int) {
         arWatchdogJob?.cancel()
 
@@ -928,7 +812,6 @@ class CameraFragment : Fragment() {
         val expected = generation
         val owner = viewLifecycleOwner
 
-        // O prazo também cobre a obtenção do CameraProvider.
         startCameraWatchdog(expected)
 
         try {
@@ -985,7 +868,6 @@ class CameraFragment : Fragment() {
                         selector,
                         preview
                     )
-
                 } catch (_: Exception) {
                     if (
                         expected == generation &&
@@ -995,7 +877,6 @@ class CameraFragment : Fragment() {
                     }
                 }
             }, ContextCompat.getMainExecutor(context))
-
         } catch (_: Exception) {
             if (
                 expected == generation &&
@@ -1100,7 +981,6 @@ class CameraFragment : Fragment() {
                     scene.addChildNode(node)
                     placeButton?.isEnabled = true
                 }
-
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1146,7 +1026,6 @@ class CameraFragment : Fragment() {
             }
 
             statusText?.text = "Objeto posicionado no ambiente."
-
         } catch (_: Exception) {
             statusText?.text =
                 "Não foi possível posicionar. Tente outra superfície."
@@ -1160,7 +1039,6 @@ class CameraFragment : Fragment() {
             context.assets.open(fileName).use { }
             return fileName
         } catch (_: Exception) {
-            // Procura no armazenamento interno.
         }
 
         val file = File(context.filesDir, fileName)
@@ -1261,7 +1139,6 @@ class CameraFragment : Fragment() {
         rulesDialog = null
 
         limparAlvos()
-        stopAmbientSound()
 
         scoreText = null
         livesText = null
