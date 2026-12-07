@@ -73,9 +73,9 @@ class LocalizacaoController(
             longitude = -50.031061
         ),
         Lugar(
-            nome = "Ponto de teste",
-            latitude = -25.057708,
-            longitude = -50.219206
+            nome = "IFPR",
+            latitude = -25.096199,
+            longitude = -50.105975
         )
     )
 
