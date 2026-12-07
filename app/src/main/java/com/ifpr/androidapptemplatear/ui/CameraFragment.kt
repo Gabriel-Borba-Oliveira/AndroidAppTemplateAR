@@ -203,15 +203,14 @@ class CameraFragment : Fragment() {
         (view as? ViewGroup)?.let { raiz ->
             localizacaoController.conectar(raiz) { arquivo ->
                 if (gameViewModel.jogoIniciado && !gameViewModel.jogoEncerrado) {
-                    sharedViewModel.selectModel(arquivo)
-
+                    // A visita só pontua; não exibe nenhum objeto 3D na tela.
                     val novo = sharedViewModel.registrarEncontro(arquivo)
                     val lugar = localizacaoController.lugarAtual?.nome ?: "este ponto"
 
                     Toast.makeText(
                         requireContext(),
                         if (novo) {
-                            "Você encontrou um modelo em $lugar! +10 pontos"
+                            "Você visitou $lugar! +10 pontos"
                         } else {
                             "Modelo já encontrado nesta partida. Sem pontos."
                         },
