@@ -27,6 +27,7 @@ import java.util.Locale
 class LocalizacaoController(
     private val fragment: Fragment
 ) : LocationListener, DefaultLifecycleObserver {
+
     data class Lugar(
         val nome: String,
         val latitude: Double,
@@ -71,8 +72,11 @@ class LocalizacaoController(
             latitude = -25.243636,
             longitude = -50.031061
         ),
-        Lugar(nome = "Ponto de teste", latitude = -25.057708, longitude = -50.219206)
-
+        Lugar(
+            nome = "Ponto de teste",
+            latitude = -25.057708,
+            longitude = -50.219206
+        )
     )
 
     var lugarAtual: Lugar? = null
@@ -198,7 +202,10 @@ class LocalizacaoController(
 
                 recebendo = true
 
-                manager.getLastKnownLocation(provedor)?.let { onLocationChanged(it) }
+                manager.getLastKnownLocation(provedor)?.let {
+                    onLocationChanged(it)
+                }
+
             } catch (_: SecurityException) {
             } catch (_: IllegalArgumentException) {
             }
@@ -217,7 +224,11 @@ class LocalizacaoController(
     }
 
     @Deprecated("Exigido por versões antigas do Android")
-    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {
+    override fun onStatusChanged(
+        provider: String?,
+        status: Int,
+        extras: Bundle?
+    ) {
     }
 
     override fun onProviderEnabled(provider: String) {
@@ -244,7 +255,17 @@ class LocalizacaoController(
                             1
                         )
                         ?.firstOrNull()
-                        ?.getAddressLine(0)
+                        ?.let { resultado ->
+                            val cidade = resultado.locality
+                                ?: resultado.subAdminArea
+
+                            val estado = resultado.adminArea
+
+                            listOfNotNull(cidade, estado)
+                                .distinct()
+                                .joinToString(" - ")
+                                .takeIf { it.isNotBlank() }
+                        }
                 } else {
                     null
                 }
@@ -257,7 +278,7 @@ class LocalizacaoController(
 
                 mostrarTexto(
                     if (endereco.isNullOrBlank()) {
-                        "Endereço indisponível"
+                        "Localização indisponível"
                     } else {
                         endereco
                     }
@@ -266,7 +287,10 @@ class LocalizacaoController(
         }.start()
     }
 
-    private fun distanciaEmMetros(location: Location, lugar: Lugar): Float {
+    private fun distanciaEmMetros(
+        location: Location,
+        lugar: Lugar
+    ): Float {
         val resultado = FloatArray(1)
 
         Location.distanceBetween(
